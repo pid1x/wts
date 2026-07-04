@@ -99,11 +99,22 @@ Add or update a test in `tests/wts_test.sh` for any behavior change.
 
 ## Conventions & constraints — read before editing
 
-- **Bash 3.2 compatibility is a hard requirement.** The script must run on stock
-  macOS `/bin/bash` (3.2). Avoid Bash 4+ features: no associative arrays, no
-  `${var,,}`/`${var^^}` case conversion, no `mapfile`/`readarray`, no `&>>`,
-  no negative array indices. Prefer the portable idioms already in the file
-  (e.g. `split_two()` instead of here-string reads in hot paths).
+- **Runs everywhere bash does.** `wts` is meant to be picked up on any OS with a
+  bash shell — Linux, macOS, the BSDs, and Windows via Git Bash or WSL. The two
+  rules below (a bash-3.2 language floor and OS-neutral use of external tools)
+  are what keep it that way; treat them as the portability contract.
+- **Bash 3.2 is the language floor.** The script must run on stock macOS
+  `/bin/bash` (3.2), which is also the oldest bash any target ships — meet it and
+  every newer bash (Linux, Git Bash, WSL) is covered too. Avoid Bash 4+ features:
+  no associative arrays, no `${var,,}`/`${var^^}` case conversion, no
+  `mapfile`/`readarray`, no `&>>`, no negative array indices. Prefer the portable
+  idioms already in the file (e.g. `split_two()` instead of here-string reads in
+  hot paths).
+- **Use external tools in their OS-neutral form.** git is cross-platform, but the
+  coreutils around it are not: macOS/BSD ship BSD `sed`/`mktemp`/`wc`/`date`,
+  Linux and Git Bash ship GNU. Stick to flags and behavior common to both —
+  e.g. basic `sed` substitutions (no GNU-only `-i`/`\+`), `mktemp -d`, and
+  `wc -l | tr -d ' '` to normalize whitespace. Don't assume GNU extensions.
 - **`set -euo pipefail`** is on. Guard commands that may fail with
   `|| true` / `|| return 0` (as the git and gh helpers already do) so partial
   info never aborts the run. Exit code stays 0 even on partial info.
@@ -121,6 +132,7 @@ Add or update a test in `tests/wts_test.sh` for any behavior change.
 
 ## Git / contribution notes
 
-- Keep every change bash-3.2 compatible and covered by a test where practical.
+- Keep every change bash-3.2 compatible and OS-neutral (Linux, macOS, BSD,
+  Windows via Git Bash/WSL), and covered by a test where practical.
 - Run `bash -n wts` and `bash tests/wts_test.sh` before committing.
 - Licensed under MIT.
