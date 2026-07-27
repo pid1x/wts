@@ -68,6 +68,8 @@ States:
   base           the main checkout, clean on the default branch
   N uncommitted  dirty working tree (N changed files)        -> RED
   N ahead        clean, commits ahead of default, no PR      -> RED
+                 (measured against whichever of <default> and
+                  origin/<default> is further along; no fetch)
   PR open        open PR awaiting review                      -> YELLOW
   PR ready       open PR approved & mergeable                 -> GREEN
   PR merged      PR merged, worktree free to reuse           -> GREEN
@@ -141,21 +143,57 @@ worktree_paths() {
   git -C "$repo" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p'
 }
 
+# Resolve which ref "ahead / behind the default branch" is measured against.
+# Echoes a ref name ("main" or "origin/main"), or nothing if neither exists.
+#
+# Why this needs care: in a worktree workflow the *local* default branch is the
+# one you never check out — you cut feature worktrees off it and pull inside
+# those. So refs/heads/main in the base checkout goes stale, while
+# refs/remotes/origin/main is refreshed by any fetch in any worktree (the ref
+# store is shared repo-wide). Measuring against a stale local main makes every
+# up-to-date worktree look like it carries dozens of unpushed commits
+# ("N ahead" -> RED), which is exactly the false alarm this tool must avoid.
+base_ref() {
+  local repo="$1" base="$2"
+  local local_ref="" remote_ref=""
+
+  if git -C "$repo" show-ref --verify --quiet "refs/heads/$base" 2>/dev/null; then
+    local_ref="$base"
+  fi
+  if git -C "$repo" show-ref --verify --quiet "refs/remotes/origin/$base" 2>/dev/null; then
+    remote_ref="origin/$base"
+  fi
+
+  # Only one candidate exists (no remote, or the branch is remote-only).
+  [[ -z "$remote_ref" ]] && { printf '%s' "$local_ref"; return; }
+  [[ -z "$local_ref"  ]] && { printf '%s' "$remote_ref"; return; }
+
+  # Both exist: whichever tip already contains the other is the more advanced
+  # one, so prefer that. Usually that's origin/<base> (the stale-base case this
+  # guards against), but it also covers the opposite — unpushed commits sitting
+  # on the local default branch, which measuring against origin/<base> would
+  # otherwise report as "ahead" on every single worktree. Only a genuine
+  # divergence (both sides moved) falls through to the local ref.
+  # --is-ancestor is a local revision walk; no network, negligible cost.
+  if git -C "$repo" merge-base --is-ancestor "$local_ref" "$remote_ref" 2>/dev/null; then
+    printf '%s' "$remote_ref"
+  else
+    printf '%s' "$local_ref"
+  fi
+}
+
 # Returns "AHEAD BEHIND" (two numbers separated by space). Never fails hard.
 ahead_behind() {
   local repo="$1" base="$2"
-  local base_ref="" ab
+  local ref ab
 
-  if git -C "$repo" show-ref --verify --quiet "refs/heads/$base" 2>/dev/null; then
-    base_ref="$base"
-  elif git -C "$repo" show-ref --verify --quiet "refs/remotes/origin/$base" 2>/dev/null; then
-    base_ref="origin/$base"
-  else
+  ref=$(base_ref "$repo" "$base")
+  if [[ -z "$ref" ]]; then
     printf '0 0'
     return
   fi
 
-  ab=$(git -C "$repo" rev-list --left-right --count HEAD..."$base_ref" 2>/dev/null || echo "0 0")
+  ab=$(git -C "$repo" rev-list --left-right --count HEAD..."$ref" 2>/dev/null || echo "0 0")
   printf '%s' "$ab"
 }
 

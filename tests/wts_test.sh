@@ -228,6 +228,43 @@ basepr_out=$("$WTS" --repo "$BASEPR" --no-color 2>/dev/null || true)
 assert_contains "default branch stays base with a stray PR" "$basepr_out" "base"
 assert_not_contains "default branch not mislabelled as PR merged" "$basepr_out" "PR merged"
 
+# === a stale local default branch must not inflate the "ahead" count ===
+# In a worktree workflow the local default branch is the one you never check
+# out, so refs/heads/main goes stale while origin/main keeps moving. A worktree
+# cut from the *fresh* origin/main must be reported with only its own commits
+# ahead, not with the upstream commits the stale local main happens to lack.
+STALE="$TEST_ROOT/stale"
+mkdir -p "$STALE"
+git init -q --bare -b main "$STALE/remote.git"
+git clone -q "$STALE/remote.git" "$STALE/work" 2>/dev/null
+(
+  cd "$STALE/work"
+  git config user.email t@t
+  git config user.name t
+  echo a > f.txt && git add f.txt && git commit -q -m c1
+  git push -q -u origin main
+  c1=$(git rev-parse HEAD)
+
+  # Upstream moves on by two commits (teammates merging into main).
+  echo b >> f.txt && git commit -q -am c2
+  echo c >> f.txt && git commit -q -am c3
+  git push -q origin main
+
+  # A feature branch cut from the fresh tip, carrying exactly one own commit.
+  git checkout -q -b feat-fresh
+  echo d >> f.txt && git commit -q -am feat
+
+  # Rewind the local default branch: origin/main stays at c3, refs/heads/main
+  # drops back to c1 — the base checkout nobody has pulled in a while.
+  git checkout -q main
+  git reset -q --hard "$c1"
+
+  git worktree add -q "$STALE/wt-fresh" feat-fresh
+)
+stale_out=$("$WTS" --repo "$STALE/wt-fresh" --no-color 2>/dev/null || true)
+assert_contains "stale local main: only own commits count as ahead" "$stale_out" "1 ahead"
+assert_not_contains "stale local main: upstream commits not counted as ahead" "$stale_out" "3 ahead"
+
 # no gh graceful
 OLD_PATH=$PATH
 PATH=/usr/bin:/bin
