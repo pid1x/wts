@@ -86,17 +86,18 @@ Each worktree is shown as: **icon · name · state · branch**.
 | 🏠   | The base checkout (your main worktree)       |
 | 🟢   | **Free** — ready for new work                |
 | 🟡   | **Waiting** — open PR, not yet mergeable      |
-| 🔴   | **Busy** — active changes or un-pushed work  |
+| 🔴   | **Busy** — uncommitted changes, or commits with no PR |
 
 ### States
 
 | State           | Icon | Meaning                                          |
 |-----------------|------|--------------------------------------------------|
-| `base`          | 🏠   | Main checkout, clean on the default branch        |
+| `base`          | 🏠   | Main checkout, clean on the default branch, nothing untracked |
 | `clean`         | 🟢   | Clean, nothing pending                            |
 | `PR merged`     | 🟢   | PR merged — worktree is free to reuse             |
 | `PR ready`      | 🟢   | Open PR, approved (ready to merge)                |
 | `PR open`       | 🟡   | Open PR awaiting review                           |
+| `N behind`      | 🟢   | Clean, `N` commits behind default — just needs a rebase |
 | `N untracked`   | 🟢   | Only untracked files present — nothing in progress |
 | `N ahead`       | 🔴   | Clean, but `N` commits ahead of default, no PR    |
 | `N uncommitted` | 🔴   | `N` modified **tracked** files (work in progress)  |
