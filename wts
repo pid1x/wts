@@ -10,7 +10,12 @@
 #
 # Output columns: <icon> <worktree name> <state> <branch>
 #   icon  🏠 base checkout · 🟢 free · 🟡 open PR · 🔴 busy
-#   state base | N uncommitted | N ahead | PR open | PR ready | PR merged | clean
+#   state base | N uncommitted | N untracked | N ahead | PR open | PR ready |
+#         PR merged | clean
+#
+# Only modified *tracked* files count as busy. Untracked files get their own
+# state and stay GREEN — in an agent-driven workflow they are usually leftover
+# screenshots, tool caches and scratch files, not work in progress.
 #
 # Usage:
 #   wts [--repo PATH] [--free-only] [--json] [--no-color] [repo-path]
@@ -66,8 +71,13 @@ Columns: <icon> <worktree name> <state> <branch>
 
 States:
   base           the main checkout, clean on the default branch
-  N uncommitted  dirty working tree (N changed files)        -> RED
+  N uncommitted  N modified tracked files (work in progress) -> RED
+                 (gains a ", PR ..." suffix when a PR exists,
+                  so the dirt never hides the review state)
+  N untracked    only untracked files present, nothing else  -> GREEN
   N ahead        clean, commits ahead of default, no PR      -> RED
+                 (measured against whichever of <default> and
+                  origin/<default> is further along; no fetch)
   PR open        open PR awaiting review                      -> YELLOW
   PR ready       open PR approved & mergeable                 -> GREEN
   PR merged      PR merged, worktree free to reuse           -> GREEN
@@ -141,21 +151,57 @@ worktree_paths() {
   git -C "$repo" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p'
 }
 
+# Resolve which ref "ahead / behind the default branch" is measured against.
+# Echoes a ref name ("main" or "origin/main"), or nothing if neither exists.
+#
+# Why this needs care: in a worktree workflow the *local* default branch is the
+# one you never check out — you cut feature worktrees off it and pull inside
+# those. So refs/heads/main in the base checkout goes stale, while
+# refs/remotes/origin/main is refreshed by any fetch in any worktree (the ref
+# store is shared repo-wide). Measuring against a stale local main makes every
+# up-to-date worktree look like it carries dozens of unpushed commits
+# ("N ahead" -> RED), which is exactly the false alarm this tool must avoid.
+base_ref() {
+  local repo="$1" base="$2"
+  local local_ref="" remote_ref=""
+
+  if git -C "$repo" show-ref --verify --quiet "refs/heads/$base" 2>/dev/null; then
+    local_ref="$base"
+  fi
+  if git -C "$repo" show-ref --verify --quiet "refs/remotes/origin/$base" 2>/dev/null; then
+    remote_ref="origin/$base"
+  fi
+
+  # Only one candidate exists (no remote, or the branch is remote-only).
+  [[ -z "$remote_ref" ]] && { printf '%s' "$local_ref"; return; }
+  [[ -z "$local_ref"  ]] && { printf '%s' "$remote_ref"; return; }
+
+  # Both exist: whichever tip already contains the other is the more advanced
+  # one, so prefer that. Usually that's origin/<base> (the stale-base case this
+  # guards against), but it also covers the opposite — unpushed commits sitting
+  # on the local default branch, which measuring against origin/<base> would
+  # otherwise report as "ahead" on every single worktree. Only a genuine
+  # divergence (both sides moved) falls through to the local ref.
+  # --is-ancestor is a local revision walk; no network, negligible cost.
+  if git -C "$repo" merge-base --is-ancestor "$local_ref" "$remote_ref" 2>/dev/null; then
+    printf '%s' "$remote_ref"
+  else
+    printf '%s' "$local_ref"
+  fi
+}
+
 # Returns "AHEAD BEHIND" (two numbers separated by space). Never fails hard.
 ahead_behind() {
   local repo="$1" base="$2"
-  local base_ref="" ab
+  local ref ab
 
-  if git -C "$repo" show-ref --verify --quiet "refs/heads/$base" 2>/dev/null; then
-    base_ref="$base"
-  elif git -C "$repo" show-ref --verify --quiet "refs/remotes/origin/$base" 2>/dev/null; then
-    base_ref="origin/$base"
-  else
+  ref=$(base_ref "$repo" "$base")
+  if [[ -z "$ref" ]]; then
     printf '0 0'
     return
   fi
 
-  ab=$(git -C "$repo" rev-list --left-right --count HEAD..."$base_ref" 2>/dev/null || echo "0 0")
+  ab=$(git -C "$repo" rev-list --left-right --count HEAD..."$ref" 2>/dev/null || echo "0 0")
   printf '%s' "$ab"
 }
 
@@ -225,17 +271,36 @@ classify() {
 
   branch=$(git -C "$path" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "HEAD")
 
-  # One status scan yields both the dirty flag and the file count (cheaper than
-  # two `git status` calls, which matters on large working trees).
-  local porcelain
+  # One status scan yields the dirty flag and the file counts (cheaper than
+  # several `git status` calls, which matters on large working trees).
+  #
+  # Tracked changes and untracked files are counted separately because they
+  # mean very different things. A modified tracked file is work in progress.
+  # An untracked file is just as often debris a coding agent left behind —
+  # screenshots, tool caches, downloaded docs — as it is genuinely new source.
+  # (git already excludes .gitignore'd paths, so these are files that are
+  # neither ignored nor committed.)
+  local porcelain mcount ucount
   porcelain=$(git -C "$path" status --porcelain 2>/dev/null || true)
   if [[ -n "$porcelain" ]]; then
-    dirty="1"
-    dcount=$(printf '%s\n' "$porcelain" | wc -l | tr -d ' ')
+    mcount=$(printf '%s\n' "$porcelain" | grep -v -c '^??' | tr -d ' ' || true)
+    ucount=$(printf '%s\n' "$porcelain" | grep -c '^??' | tr -d ' ' || true)
   else
-    dirty="0"
-    dcount=0
+    mcount=0
+    ucount=0
   fi
+  # grep -c prints 0 and exits 1 on no match; normalise an empty capture.
+  mcount=${mcount:-0}
+  ucount=${ucount:-0}
+
+  # Untracked files alone do NOT make a worktree busy. In an agent-driven
+  # workflow they are overwhelmingly debris rather than work in progress, and
+  # counting them as RED pins every worktree to "busy" until someone tidies up,
+  # which costs the traffic light all of its signal. They stay visible as their
+  # own state (see below) so nothing is silently hidden — but only tracked
+  # modifications mean somebody is actually mid-edit.
+  dcount=$mcount
+  if [[ "$mcount" -gt 0 ]]; then dirty="1"; else dirty="0"; fi
 
   ab=$(ahead_behind "$path" "$default")
   ahead=0
@@ -268,19 +333,34 @@ classify() {
     status="GREEN"
   fi
 
-  # Compact state label (single most relevant fact).
-  if [[ "$is_base" == "1" && "$dirty" == "0" && "$ahead" -eq 0 && -z "$pr_pstate" ]]; then
+  local pr_label=""
+  if [[ "$pr_pstate" == "OPEN" && "$pr_status" == "ready" ]]; then
+    pr_label="PR ready"
+  elif [[ "$pr_pstate" == "OPEN" ]]; then
+    pr_label="PR open"
+  elif [[ "$pr_pstate" == "MERGED" ]]; then
+    pr_label="PR merged"
+  fi
+
+  # Compact state label (the fact that explains the light, plus PR context).
+  # Untracked files sit low in this chain on purpose: they never override a PR
+  # state or an ahead count, which are the facts that actually decide whether
+  # the worktree is reusable.
+  if [[ "$is_base" == "1" && "$dirty" == "0" && "$ucount" -eq 0 && "$ahead" -eq 0 && -z "$pr_pstate" ]]; then
     state="base"
   elif [[ "$dirty" == "1" ]]; then
     state="${dcount} uncommitted"
-  elif [[ "$pr_pstate" == "OPEN" && "$pr_status" == "ready" ]]; then
-    state="PR ready"
-  elif [[ "$pr_pstate" == "OPEN" ]]; then
-    state="PR open"
-  elif [[ "$pr_pstate" == "MERGED" ]]; then
-    state="PR merged"
+    # A dirty tree is RED whatever its PR says — somebody is mid-edit either
+    # way. But suppressing the PR entirely (this branch used to end the chain)
+    # threw away the one fact that says how close the branch is to done, so
+    # keep it as a suffix rather than letting the dirt mask it.
+    [[ -n "$pr_label" ]] && state="${state}, ${pr_label}"
+  elif [[ -n "$pr_label" ]]; then
+    state="$pr_label"
   elif [[ "$ahead" -gt 0 ]]; then
     state="${ahead} ahead"
+  elif [[ "$ucount" -gt 0 ]]; then
+    state="${ucount} untracked"
   elif [[ "$behind" -gt 0 ]]; then
     state="${behind} behind"
   else
@@ -290,6 +370,7 @@ classify() {
   # Detailed info string (kept verbose for JSON consumers).
   info="branch=${branch}"
   [[ "$dirty" == "1" ]] && info="$info, ${dcount} uncommitted"
+  [[ "$ucount" -gt 0 ]] && info="$info, ${ucount} untracked"
   [[ "$ahead" -gt 0 ]] && info="$info, +${ahead} ahead"
   [[ "$behind" -gt 0 ]] && info="$info, -${behind} behind"
   if [[ -n "$pr_num" ]]; then
@@ -301,7 +382,7 @@ classify() {
       OPEN:*)                 info="$info, PR #${pr_num} (review needed)" ;;
     esac
   fi
-  [[ "$dirty" == "0" && "$ahead" -eq 0 && -z "$pr_pstate" ]] && info="$info, clean"
+  [[ "$dirty" == "0" && "$ucount" -eq 0 && "$ahead" -eq 0 && -z "$pr_pstate" ]] && info="$info, clean"
 
   printf '%s%s%s%s%s%s%s%s%s%s%s\n' \
     "$status" "$FS" "$name" "$FS" "$state" "$FS" "$branch" "$FS" "$path" "$FS" "$info"

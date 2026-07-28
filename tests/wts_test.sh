@@ -61,6 +61,7 @@ if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
   done
   case "$head" in
     feat-open-pr)   printf '%d\t%s\t%s\n' 42 OPEN   review_required ;;
+    feat-dirty-pr)  printf '%d\t%s\t%s\n' 45 OPEN   review_required ;;
     feat-ready-pr)  printf '%d\t%s\t%s\n' 43 OPEN   ready ;;
     feat-merged-pr) printf '%d\t%s\t%s\n' 44 MERGED merged ;;
     main)           printf '%d\t%s\t%s\n' 99 MERGED merged ;;  # stray PR on default branch
@@ -94,6 +95,22 @@ MOCKGH
   (cd "$TEST_ROOT/repo" && git checkout -q main && git checkout -q -b feat-dirty)
   (cd "$TEST_ROOT/repo" && git checkout -q main && git worktree add -q "$TEST_ROOT/wt-dirty" feat-dirty)
   echo dirty >> "$TEST_ROOT/wt-dirty/README.md"
+
+  # untracked-only: debris (screenshots, tool caches) must not read as busy
+  (cd "$TEST_ROOT/repo" && git checkout -q main && git worktree add -q "$TEST_ROOT/wt-untracked" -b feat-untracked)
+  mkdir -p "$TEST_ROOT/wt-untracked/.serena"
+  echo cache > "$TEST_ROOT/wt-untracked/.serena/cache.json"
+  echo png > "$TEST_ROOT/wt-untracked/shot-1.png"
+  echo png > "$TEST_ROOT/wt-untracked/shot-2.png"
+
+  # tracked modification alongside untracked debris -> the tracked edit wins
+  (cd "$TEST_ROOT/repo" && git checkout -q main && git worktree add -q "$TEST_ROOT/wt-mixed" -b feat-mixed)
+  echo edited >> "$TEST_ROOT/wt-mixed/README.md"
+  echo png > "$TEST_ROOT/wt-mixed/shot-3.png"
+
+  # dirty tree that also has an open PR: the dirt must not hide the PR
+  (cd "$TEST_ROOT/repo" && git checkout -q main && git worktree add -q "$TEST_ROOT/wt-dirty-pr" -b feat-dirty-pr)
+  echo edited >> "$TEST_ROOT/wt-dirty-pr/README.md"
 
   # ahead
   (cd "$TEST_ROOT/repo" && git checkout -q main && git checkout -q -b feat-ahead && echo x > x.txt && git add x.txt && git commit -q -m ahead)
@@ -139,6 +156,30 @@ assert_contains "dirty state label" "$dirty_out" "uncommitted"
 ahead_out=$("$WTS" --repo "$TEST_ROOT/wt-ahead" --no-color 2>/dev/null || true)
 assert_contains "ahead -> RED" "$ahead_out" "RED"
 assert_contains "ahead state label" "$ahead_out" "ahead"
+
+# untracked-only debris must stay GREEN and get its own state label.
+# --repo always lists every worktree, so pick out the row under test — other
+# rows legitimately say "uncommitted" and would satisfy a whole-output match.
+untracked_out=$("$WTS" --repo "$TEST_ROOT/wt-untracked" --no-color 2>/dev/null || true)
+untracked_row=$(printf '%s\n' "$untracked_out" | grep 'wt-untracked' || true)
+assert_contains "untracked-only -> GREEN" "$untracked_row" "GREEN"
+assert_contains "untracked-only state label" "$untracked_row" "3 untracked"
+assert_not_contains "untracked-only is not 'uncommitted'" "$untracked_row" "uncommitted"
+
+# a modified tracked file outranks untracked debris in the same worktree
+mixed_out=$("$WTS" --repo "$TEST_ROOT/wt-mixed" --no-color 2>/dev/null || true)
+mixed_row=$(printf '%s\n' "$mixed_out" | grep 'wt-mixed' || true)
+assert_contains "tracked edit beside debris -> RED" "$mixed_row" "RED"
+assert_contains "tracked edit counted alone" "$mixed_row" "1 uncommitted"
+mixed_json=$("$WTS" --repo "$TEST_ROOT/wt-mixed" --json 2>/dev/null || true)
+assert_contains "json keeps both counts separate" "$mixed_json" "1 uncommitted, 1 untracked"
+
+# a dirty tree stays RED, but must still surface its open PR
+dirtypr_out=$("$WTS" --repo "$TEST_ROOT/wt-dirty-pr" --no-color 2>/dev/null || true)
+dirtypr_row=$(printf '%s\n' "$dirtypr_out" | grep 'wt-dirty-pr' || true)
+assert_contains "dirty tree with PR stays RED" "$dirtypr_row" "RED"
+assert_contains "dirty tree with PR reports the dirt" "$dirtypr_row" "1 uncommitted"
+assert_contains "dirty tree with PR still shows the PR" "$dirtypr_row" "PR open"
 
 # open PR
 (cd "$TEST_ROOT/wt-open" && git checkout -q feat-open-pr 2>/dev/null || true)
@@ -227,6 +268,43 @@ mkdir -p "$BASEPR"
 basepr_out=$("$WTS" --repo "$BASEPR" --no-color 2>/dev/null || true)
 assert_contains "default branch stays base with a stray PR" "$basepr_out" "base"
 assert_not_contains "default branch not mislabelled as PR merged" "$basepr_out" "PR merged"
+
+# === a stale local default branch must not inflate the "ahead" count ===
+# In a worktree workflow the local default branch is the one you never check
+# out, so refs/heads/main goes stale while origin/main keeps moving. A worktree
+# cut from the *fresh* origin/main must be reported with only its own commits
+# ahead, not with the upstream commits the stale local main happens to lack.
+STALE="$TEST_ROOT/stale"
+mkdir -p "$STALE"
+git init -q --bare -b main "$STALE/remote.git"
+git clone -q "$STALE/remote.git" "$STALE/work" 2>/dev/null
+(
+  cd "$STALE/work"
+  git config user.email t@t
+  git config user.name t
+  echo a > f.txt && git add f.txt && git commit -q -m c1
+  git push -q -u origin main
+  c1=$(git rev-parse HEAD)
+
+  # Upstream moves on by two commits (teammates merging into main).
+  echo b >> f.txt && git commit -q -am c2
+  echo c >> f.txt && git commit -q -am c3
+  git push -q origin main
+
+  # A feature branch cut from the fresh tip, carrying exactly one own commit.
+  git checkout -q -b feat-fresh
+  echo d >> f.txt && git commit -q -am feat
+
+  # Rewind the local default branch: origin/main stays at c3, refs/heads/main
+  # drops back to c1 — the base checkout nobody has pulled in a while.
+  git checkout -q main
+  git reset -q --hard "$c1"
+
+  git worktree add -q "$STALE/wt-fresh" feat-fresh
+)
+stale_out=$("$WTS" --repo "$STALE/wt-fresh" --no-color 2>/dev/null || true)
+assert_contains "stale local main: only own commits count as ahead" "$stale_out" "1 ahead"
+assert_not_contains "stale local main: upstream commits not counted as ahead" "$stale_out" "3 ahead"
 
 # no gh graceful
 OLD_PATH=$PATH
