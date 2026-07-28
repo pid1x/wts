@@ -97,10 +97,13 @@ Each worktree is shown as: **icon · name · state · branch**.
 | `PR merged`     | 🟢   | PR merged — worktree is free to reuse             |
 | `PR ready`      | 🟢   | Open PR, approved (ready to merge)                |
 | `PR open`       | 🟡   | Open PR awaiting review                           |
+| `N untracked`   | 🟢   | Only untracked files present — nothing in progress |
 | `N ahead`       | 🔴   | Clean, but `N` commits ahead of default, no PR    |
-| `N uncommitted` | 🔴   | Dirty working tree (`N` changed files)            |
+| `N uncommitted` | 🔴   | `N` modified **tracked** files (work in progress)  |
 
 **Priority**: dirty → RED, then open PR (ready → GREEN, else YELLOW), then merged PR → GREEN, then ahead → RED, otherwise GREEN.
+
+Only modified **tracked** files count as busy. Untracked files get their own 🟢 state instead: in an agent-driven workflow they are overwhelmingly leftover screenshots, tool caches and scratch files rather than work in progress, and treating them as busy pins every worktree to 🔴 until someone tidies up — which costs the traffic light all of its signal. The count stays visible so nothing is silently hidden, and it never overrides a PR state or an ahead count. Files matched by `.gitignore` were never counted to begin with.
 
 `N ahead` / `N behind` are measured against whichever of `<default>` and `origin/<default>` is further along. In a worktree workflow the local default branch is the one you never check out, so it goes stale while `origin/<default>` keeps moving with every fetch — comparing against the stale one would report every up-to-date worktree as carrying dozens of un-pushed commits (🔴). The reverse case (un-pushed commits on the local default branch) is covered too. No `fetch` is performed.
 

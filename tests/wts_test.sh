@@ -95,6 +95,18 @@ MOCKGH
   (cd "$TEST_ROOT/repo" && git checkout -q main && git worktree add -q "$TEST_ROOT/wt-dirty" feat-dirty)
   echo dirty >> "$TEST_ROOT/wt-dirty/README.md"
 
+  # untracked-only: debris (screenshots, tool caches) must not read as busy
+  (cd "$TEST_ROOT/repo" && git checkout -q main && git worktree add -q "$TEST_ROOT/wt-untracked" -b feat-untracked)
+  mkdir -p "$TEST_ROOT/wt-untracked/.serena"
+  echo cache > "$TEST_ROOT/wt-untracked/.serena/cache.json"
+  echo png > "$TEST_ROOT/wt-untracked/shot-1.png"
+  echo png > "$TEST_ROOT/wt-untracked/shot-2.png"
+
+  # tracked modification alongside untracked debris -> the tracked edit wins
+  (cd "$TEST_ROOT/repo" && git checkout -q main && git worktree add -q "$TEST_ROOT/wt-mixed" -b feat-mixed)
+  echo edited >> "$TEST_ROOT/wt-mixed/README.md"
+  echo png > "$TEST_ROOT/wt-mixed/shot-3.png"
+
   # ahead
   (cd "$TEST_ROOT/repo" && git checkout -q main && git checkout -q -b feat-ahead && echo x > x.txt && git add x.txt && git commit -q -m ahead)
   (cd "$TEST_ROOT/repo" && git checkout -q main && git worktree add -q "$TEST_ROOT/wt-ahead" feat-ahead)
@@ -139,6 +151,23 @@ assert_contains "dirty state label" "$dirty_out" "uncommitted"
 ahead_out=$("$WTS" --repo "$TEST_ROOT/wt-ahead" --no-color 2>/dev/null || true)
 assert_contains "ahead -> RED" "$ahead_out" "RED"
 assert_contains "ahead state label" "$ahead_out" "ahead"
+
+# untracked-only debris must stay GREEN and get its own state label.
+# --repo always lists every worktree, so pick out the row under test — other
+# rows legitimately say "uncommitted" and would satisfy a whole-output match.
+untracked_out=$("$WTS" --repo "$TEST_ROOT/wt-untracked" --no-color 2>/dev/null || true)
+untracked_row=$(printf '%s\n' "$untracked_out" | grep 'wt-untracked' || true)
+assert_contains "untracked-only -> GREEN" "$untracked_row" "GREEN"
+assert_contains "untracked-only state label" "$untracked_row" "3 untracked"
+assert_not_contains "untracked-only is not 'uncommitted'" "$untracked_row" "uncommitted"
+
+# a modified tracked file outranks untracked debris in the same worktree
+mixed_out=$("$WTS" --repo "$TEST_ROOT/wt-mixed" --no-color 2>/dev/null || true)
+mixed_row=$(printf '%s\n' "$mixed_out" | grep 'wt-mixed' || true)
+assert_contains "tracked edit beside debris -> RED" "$mixed_row" "RED"
+assert_contains "tracked edit counted alone" "$mixed_row" "1 uncommitted"
+mixed_json=$("$WTS" --repo "$TEST_ROOT/wt-mixed" --json 2>/dev/null || true)
+assert_contains "json keeps both counts separate" "$mixed_json" "1 uncommitted, 1 untracked"
 
 # open PR
 (cd "$TEST_ROOT/wt-open" && git checkout -q feat-open-pr 2>/dev/null || true)
