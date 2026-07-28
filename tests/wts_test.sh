@@ -313,6 +313,33 @@ no_gh=$("$WTS" --repo "$TEST_ROOT/repo" --no-color 2>/dev/null || true)
 assert_not_contains "no-gh does not explode on login message" "$no_gh" "gh auth login"
 PATH=$OLD_PATH
 
+# === docs consistency: every state the code can emit must appear in usage() ===
+# State labels live in three places: the elif chain in classify(), the usage()
+# heredoc, and README.md. Nothing kept them in sync, which is how "N behind"
+# stayed undocumented from the initial commit onwards. Pull the literals out of
+# the code and assert --help mentions each one, so the next added state cannot
+# quietly skip the docs.
+help_out=$("$WTS" --help 2>/dev/null || true)
+# Strip ${var} / $var interpolations, then the leftover separators, so
+# `state="${dcount} uncommitted"` reduces to the literal `uncommitted` and
+# `state="${state}, ${pr_label}"` reduces to nothing and drops out.
+state_literals=$(grep -E '^[[:space:]]*(state|pr_label)="' "$WTS" \
+  | sed 's/.*="//; s/"$//' \
+  | sed 's/[$]{[a-zA-Z_][a-zA-Z_0-9]*}//g; s/[$][a-zA-Z_][a-zA-Z_0-9]*//g' \
+  | sed 's/^[ ,]*//; s/[ ,]*$//' \
+  | grep -v '^$' \
+  | sort -u)
+missing=""
+while IFS= read -r lit || [[ -n "$lit" ]]; do
+  [[ -z "$lit" ]] && continue
+  printf '%s' "$help_out" | grep -Fq -- "$lit" || missing="$missing '$lit'"
+done <<< "$state_literals"
+if [[ -z "$missing" ]]; then
+  pass "every state literal is documented in usage()"
+else
+  fail "every state literal is documented in usage()" "missing from --help:$missing"
+fi
+
 echo
 printf 'Ran %d tests, %d failures\n' "$TESTS_RUN" "$FAILURES"
 

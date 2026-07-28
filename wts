@@ -71,6 +71,7 @@ Columns: <icon> <worktree name> <state> <branch>
 
 States:
   base           the main checkout, clean on the default branch
+                 with nothing untracked
   N uncommitted  N modified tracked files (work in progress) -> RED
                  (gains a ", PR ..." suffix when a PR exists,
                   so the dirt never hides the review state)
@@ -78,6 +79,7 @@ States:
   N ahead        clean, commits ahead of default, no PR      -> RED
                  (measured against whichever of <default> and
                   origin/<default> is further along; no fetch)
+  N behind       clean, N commits behind default             -> GREEN
   PR open        open PR awaiting review                      -> YELLOW
   PR ready       open PR approved & mergeable                 -> GREEN
   PR merged      PR merged, worktree free to reuse           -> GREEN
