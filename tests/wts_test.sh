@@ -61,6 +61,7 @@ if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
   done
   case "$head" in
     feat-open-pr)   printf '%d\t%s\t%s\n' 42 OPEN   review_required ;;
+    feat-dirty-pr)  printf '%d\t%s\t%s\n' 45 OPEN   review_required ;;
     feat-ready-pr)  printf '%d\t%s\t%s\n' 43 OPEN   ready ;;
     feat-merged-pr) printf '%d\t%s\t%s\n' 44 MERGED merged ;;
     main)           printf '%d\t%s\t%s\n' 99 MERGED merged ;;  # stray PR on default branch
@@ -106,6 +107,10 @@ MOCKGH
   (cd "$TEST_ROOT/repo" && git checkout -q main && git worktree add -q "$TEST_ROOT/wt-mixed" -b feat-mixed)
   echo edited >> "$TEST_ROOT/wt-mixed/README.md"
   echo png > "$TEST_ROOT/wt-mixed/shot-3.png"
+
+  # dirty tree that also has an open PR: the dirt must not hide the PR
+  (cd "$TEST_ROOT/repo" && git checkout -q main && git worktree add -q "$TEST_ROOT/wt-dirty-pr" -b feat-dirty-pr)
+  echo edited >> "$TEST_ROOT/wt-dirty-pr/README.md"
 
   # ahead
   (cd "$TEST_ROOT/repo" && git checkout -q main && git checkout -q -b feat-ahead && echo x > x.txt && git add x.txt && git commit -q -m ahead)
@@ -168,6 +173,13 @@ assert_contains "tracked edit beside debris -> RED" "$mixed_row" "RED"
 assert_contains "tracked edit counted alone" "$mixed_row" "1 uncommitted"
 mixed_json=$("$WTS" --repo "$TEST_ROOT/wt-mixed" --json 2>/dev/null || true)
 assert_contains "json keeps both counts separate" "$mixed_json" "1 uncommitted, 1 untracked"
+
+# a dirty tree stays RED, but must still surface its open PR
+dirtypr_out=$("$WTS" --repo "$TEST_ROOT/wt-dirty-pr" --no-color 2>/dev/null || true)
+dirtypr_row=$(printf '%s\n' "$dirtypr_out" | grep 'wt-dirty-pr' || true)
+assert_contains "dirty tree with PR stays RED" "$dirtypr_row" "RED"
+assert_contains "dirty tree with PR reports the dirt" "$dirtypr_row" "1 uncommitted"
+assert_contains "dirty tree with PR still shows the PR" "$dirtypr_row" "PR open"
 
 # open PR
 (cd "$TEST_ROOT/wt-open" && git checkout -q feat-open-pr 2>/dev/null || true)
